@@ -1,0 +1,8 @@
+- [Home](Home)
+- [Installation](Installation)
+- [Configuration](Configuration)
+- [Slash commands](Slash-commands)
+- [Service checks](Service-checks)
+- [Host helper](Host-helper)
+- [Security model](Security-model)
+- [Troubleshooting](Troubleshooting)
