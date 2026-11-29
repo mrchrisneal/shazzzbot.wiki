@@ -11,7 +11,7 @@ The bot asks the helper for these actions only:
 | Action | Data |
 |---|---|
 | `hello` | The helper version, the SHA-256 of the running helper file, the protocol number, the bundle version, and the SHA-256 of the startup entry file. It is always on. The System section uses it for the node status. |
-| `tasks` | The name and schedule of each cron job and User Scripts schedule, the tasks that run now, the finish times and run times of finished tasks, the unacknowledged SMART warnings, and the new Unraid version when the OS update check found one. |
+| `tasks` | The name and schedule of each cron job and User Scripts schedule, the tasks that run now, the finish times and run times of finished tasks, the SMART warnings from Unraid's monitor file with the disks you acknowledged, and the new Unraid version when the OS update check found one. |
 | `ups_shutdown` | The shutdown setting of the Unraid NUT plugin, from `/boot/config/plugins/nut-dw/nut-dw.cfg`. The bot asks for it only when `[ups] target` is set. |
 
 The `tasks` data never contains the command lines of the jobs, because a command line can contain a password.
@@ -31,25 +31,28 @@ The helper keeps everything that it owns in three places:
 
 | Place | Path | Content |
 |---|---|---|
-| Helper directory | `/mnt/<pool>/appdata/shazzzbot-helper` | `config.json`, `api.key`, `policy.json`, `helper.pyz`, `helper.pyz.prev`, `shazzzbot-helper-unraid.py`, `helper-unraid.json`, `.identity.json`, `helper.log`, `helper.log.1`, and the `transactions` directory of `setup.sh`. |
-| Startup hook | `/boot/config/plugins/user.scripts/scripts/shazzzbot-helper/` | The `script`, `name`, and `description` files of one User Script, and its entry in `/boot/config/plugins/user.scripts/schedule.json`. |
-| Work directory | `/tmp/shazzzbot-helper` | `runtime/helper.pyz`, a copy of the helper in memory, and `socket/`, which holds `helper.sock`, `helper.pid`, and lock files. |
+| Helper directory | `/mnt/<pool>/appdata/shazzzbot-helper` | `config.json` (the configuration for the next install), `api.key`, `.identity.json`, `install-ledger.json`, `helper.log`, and `helper.log.1`. The `generations` directory holds one directory for each helper install (a generation): `helper.pyz`, `config.json`, `shazzzbot-helper-unraid.py`, and `helper-unraid.json`. A generation kept from a 1.0.x install has only `helper.pyz` and `config.json`. After each install, `setup.sh` removes all generations except the active one and the one before it. If it cannot remove one, it logs a warning. The `transactions` and `backups` directories hold the recovery records and saved files of `setup.sh`. An install upgraded from 1.0.x can also keep its old `helper.pyz`, `helper.pyz.prev`, `policy.json`, `config.pinned.json`, `shazzzbot-helper-unraid.py`, and `helper-unraid.json`. A development build of the startup hook can save a `config.json` that is not approved as `config.draft.<first 16 digits of its SHA-256>.json`. |
+| Startup hook | `/boot/config/plugins/user.scripts/scripts/shazzzbot-helper/` | The `script`, `name`, and `description` files of one User Script, and its entry in `/boot/config/plugins/user.scripts/schedule.json`. The `script` file selects the active generation and pins the SHA-256 of its `helper.pyz`, `config.json`, and `shazzzbot-helper-unraid.py`. `--uninstall` saves `schedule.json.bak-<date and time in UTC>` beside that file before it removes the entry. |
+| Work directory | `/tmp/shazzzbot-helper` | `runtime/helper.pyz`, a copy of the selected helper in memory, `socket/`, which holds `helper.sock`, `helper.pid`, `trial.sock` (while `setup.sh` tests a new generation; a stopped test can leave it behind), and lock files, `installer.lock`, and the temporary download files of `setup.sh`. |
 
-The owner of the helper directory must be `root`, and its mode must be `700`. The owner of each file in it must be `root`, and the file must give no permission to the group or other users. `setup.sh` finds the pool from `/mnt/user/appdata/shazzzbot-helper`. To use a different directory, set `SHAZZZBOT_HELPER_DIR` before you run `setup.sh`.
+> [!NOTE]
+> A full install also keeps recovery records in its backup directory. They are the snapshot `$BACKUP_ROOT/<transaction>` and, next to it, `journal.<transaction>` and `pending`. When setup connects the helper to a bot that it manages, setup puts the helper key and socket settings in the `.env` file of that bot.
+
+The helper directory must have the owner `root` and the mode `700`. The owner of every file in it must be `root`, and the file must give the group and other users no permission. `setup.sh` gets the pool from `/mnt/user/appdata/shazzzbot-helper`. To use another directory, set `SHAZZZBOT_HELPER_DIR` before you run `setup.sh`. That directory must be `/mnt/<pool>/appdata/<name>` on a mounted pool.
 
 Unraid keeps `/tmp` in memory and clears it at each reboot. The startup hook makes the work directory again.
 
-To remove the helper, delete the helper directory or turn off the schedule of the User Script. The running helper sees the change within about 1 second, prints `helper disabled; installation or startup hook is unavailable`, and stops.
+You can disable the helper in two ways: turn off its User Scripts schedule, or delete the helper directory. About once a second, the running helper checks for these changes. If it finds one, it prints `helper disabled; installation or startup hook is unavailable` and stops. If you only turn off the schedule, the helper files stay in place. To uninstall the helper and its hook, use `setup.sh --uninstall --helper-only` (see [Uninstall](Installation#uninstall)).
 
 ## Installation
 
-`setup.sh` installs the helper. It is the only supported installation method. See [Installation](Installation) for how to get `setup.sh`.
+The only supported way to install the helper is `setup.sh`. `shazzzbot.sh` downloads a release, checks it, and then starts `setup.sh`. See [Installation](Installation).
 
 1. On the server, run one of these commands as `root`:
 
    ```bash
-   ./setup.sh --helper        # install or update the bot and the helper
-   ./setup.sh --helper-only   # install or update only the helper
+   d=$(mktemp -d) && cd "$d" && curl -fsSLO https://github.com/mrchrisneal/shazzzbot/releases/latest/download/shazzzbot.sh && bash shazzzbot.sh install --helper        # install or update the bot and the helper
+   d=$(mktemp -d) && cd "$d" && curl -fsSLO https://github.com/mrchrisneal/shazzzbot/releases/latest/download/shazzzbot.sh && bash shazzzbot.sh install --helper-only   # install or update only the helper
    ```
 
 2. Answer the questions. `setup.sh` asks before it schedules the helper and before it starts the helper.
@@ -58,16 +61,16 @@ To remove the helper, delete the helper directory or turn off the schedule of th
 `setup.sh` does these steps:
 
 1. It checks the requirements and the flash drive shares.
-2. It downloads the helper files of the release and makes sure that each SHA-256 agrees with `release.json` of that release.
-3. It makes the helper directory, `config.json`, and `api.key`. It keeps a `config.json` and an `api.key` that already exist.
-4. It writes `policy.json`, which holds the SHA-256 of `helper.pyz`, and installs the helper files.
-5. It writes the startup hook and runs the [Configuration check](#configuration-check).
-6. It adds the hook to the User Scripts schedule with the frequency `boot`. Without this entry, the helper does not start.
-7. It starts the helper.
+2. It downloads the helper files of the release. Then it compares the platform manifest with the signed release record, and each file with the platform manifest.
+3. It creates the helper directory, `config.json`, and `api.key`, but keeps an existing `api.key`. After commit, it can refresh `config.json`, but only if you did not edit it.
+4. It installs the helper files in a new generation directory, `generations/<id>/` in the helper directory. Then it tests them on a private trial socket.
+5. After the private trial verifies the archive and the config, it writes the startup hook. The hook records the archive and config SHA-256 for the active generation and, if it exists, for the previous one.
+6. For a new install, it asks whether to add the hook to the User Scripts schedule, with the frequency `boot`. Without this entry, the helper does not start.
+7. For a new install where you enable the startup entry, it asks whether to start the helper now. For an upgrade, it starts the new helper if the old one was running and its startup entry is on.
 8. For a bot that `setup.sh` installed, it writes `SHAZZZBOT_HELPER_KEY` and `HELPER_SOCKET_DIR` into the `.env` file of the bot.
 
 > [!NOTE]
-> To install from a local bundle, build it with `python3 tools/build_helper.py --bundle-dir DIR --version vX.Y.Z --revision FULL_SHA`. Then add `--helper-bundle DIR` to the `setup.sh` command. `setup.sh` then downloads no helper files.
+> For an install from a local bundle, first build the bundle with `python3 tools/build_helper.py --bundle-dir DIR --version vX.Y.Z --revision FULL_SHA`. Then add `--helper-bundle DIR` to the `setup.sh` command, and `setup.sh` downloads no helper files. A bundle with the old flat layout cannot update a 1.0.0 helper, and setup stops with `This helper bundle uses the old flat layout, which cannot update a v1.0.0 helper.` If this occurs, run the published installer without `--helper-bundle`, or build a new bundle from the current source.
 
 A writable flash share stops the installation, unless you add `--accept-flash-share`. When `setup.sh` makes `config.json`, this option also sets `accept_flash_share` to `true`.
 
@@ -81,7 +84,7 @@ A writable flash share stops the installation, unless you add `--accept-flash-sh
 | Key | Default | Description |
 |---|---|---|
 | `format` | none, required | The format of the file. It must be `1`. |
-| `enabled` | `[]` | The actions that the helper serves, in addition to `hello`. `setup.sh` writes `["tasks", "ups_shutdown"]`. |
+| `enabled` | `[]` | The actions that the helper serves, in addition to `hello`. `setup.sh` writes `["tasks", "ups_shutdown", "vms"]`. |
 | `peer_uids` | `[]` | The user ids that can connect. The bot runs as user id `10001`, and `helper.example.json` has `[10001]`. |
 | `socket_uid` | `0` | The owner of the socket file. 0 or more. |
 | `socket_gid` | `10001` | The group of the socket and of its directory. It must agree with `HELPER_GID` in the `.env` file of the bot. For a bot that `setup.sh` installed, `setup.sh` copies `HELPER_GID` from that file. |
@@ -91,9 +94,9 @@ A writable flash share stops the installation, unless you add `--accept-flash-sh
 | `log_bytes` | `1048576` | The maximum size of the log in memory and of `helper.log`, from 4096 to 16777216 bytes. |
 | `flush_minutes` | `60` | Minutes between writes of the log to `helper.log`. 1 or more. |
 | `release_url` | The GitHub latest-release API URL of the project | Where the helper looks for a newer version. It must start with `https://`. |
-| `update_url` | `""` | The HTTPS URL of a new `helper.pyz`, for `--update`. |
-| `update_sha256` | `""` | The SHA-256 of the new `helper.pyz`, for `--update`. 64 hexadecimal digits. |
-| `update_version` | `""` | The version of the new `helper.pyz`, as `MAJOR.MINOR.PATCH`, for `--update`. |
+| `update_url` | `""` | For `--update` of an older flat install only (see [Updates](#updates)). The HTTPS URL of the new archive. |
+| `update_sha256` | `""` | For `--update` of an older flat install only. The SHA-256 of the same archive, 64 hexadecimal digits. |
+| `update_version` | `""` | For `--update` of an older flat install only. The version of the same archive, as `MAJOR.MINOR.PATCH`. |
 | `accept_flash_share` | `false` | `true` lets the helper run while the flash drive has a writable share. |
 | `key_file`, `log_file`, `installation_policy`, and `socket` | Fixed paths | These must be `api.key`, `helper.log`, and `policy.json` in the helper directory, and `/tmp/shazzzbot-helper/socket/helper.sock`. The startup hook also needs `key_file`, `installation_policy`, and `socket` written in the file. `setup.sh` writes them. |
 | `scripts`, `script_binaries`, and `userscript_allow` | Empty | Settings for action families that the bot does not use. Leave them empty. |
@@ -101,10 +104,18 @@ A writable flash share stops the installation, unless you add `--accept-flash-sh
 
 `api.key` holds the shared key. Its content must be 32 or more letters, digits, `_`, or `-`. `setup.sh` writes 64 hexadecimal digits.
 
-The helper reads `config.json` when it starts. After a change, stop the helper and start it again (see [Stop and start](#stop-and-start)).
+The helper starts with the configuration that `setup.sh` approved. If you edit `config.json`, the change has no effect until you approve it. To approve it, run `./setup.sh --helper-only` in a terminal. `setup.sh` shows the SHA-256 of the changed file and asks for your confirmation. `--yes` and `--unattended` cannot approve a changed configuration.
+
+Other action families of the helper make changes on the server: `vm`, `parity`, `stack`, `container`, `smart`, `script`, and `userscript`.
+
+- To use `/parity start`, `pause`, `resume`, and `cancel`, add `parity`. Before each parity action, the helper reads the array state from `/var/local/emhttp/var.ini`. It refuses the action if the array is not started, or if a rebuild or another operation that is not a parity check runs. It also refuses an action that does not fit the check state. For example, it refuses `start` while a check runs, and `resume` if no check is paused. It also refuses when it cannot read the state.
+- Add `vm` to use `/vm start`, `shutdown`, `restart`, `pause`, `resume`, and `force-stop`.
+- The bot never sends `stack`, `container`, `smart`, `script`, or `userscript`. Do not add them.
 
 > [!WARNING]
-> The helper also has action families that change the server: `vm`, `stack`, `container`, `parity`, `smart`, `script`, and `userscript`. The bot never sends them. Do not add them to `enabled`. In `enabled`, they are open to any program with the key and an allowed user id.
+> A family in `enabled` is open to each program that has the key and an allowed user id. Add only the families that you use.
+>
+> Each program in `script_binaries` runs as `root`. Shells, script interpreters, and tools such as `docker`, `curl`, `ssh`, `dd`, and `mount` give full `root` access, so the helper refuses them. A program that the helper does not refuse still runs as `root`, with the arguments in `scripts`.
 
 ## Bot settings
 
@@ -144,11 +155,11 @@ The startup hook starts the helper. It accepts no option or one of these options
 |---|---|
 | none | Starts the helper. |
 | `--check` | Does the [Configuration check](#configuration-check), then stops. |
-| `--update <sha256>` | Replaces `helper.pyz` of the running helper (see [Updates](#updates)). The SHA-256 must be in lowercase. |
+| `--update <sha256>` | For an older flat install only. The hook of a helper generation refuses it (see [Updates](#updates)). |
 
 The hook waits up to 30 seconds for the pool of the helper directory. If the pool is not mounted, it prints `helper storage is not mounted; nothing started`. If a check of the hook fails, it prints `helper hook refused` and stops with exit code `1`.
 
-The helper refuses to start from `helper.pyz` in the helper directory, and prints `helper failed: ValueError`. Always start it through the hook.
+If you start the helper from `helper.pyz` in the helper directory, it refuses and prints `helper failed: phase=artifact ValueError`. Always use the hook to start it.
 
 ## Configuration check
 
@@ -161,15 +172,15 @@ bash /boot/config/plugins/user.scripts/scripts/shazzzbot-helper/script --check
 The hook checks the helper files, their SHA-256, and the hook schedule. Then the helper checks `config.json`, the key, the work directory, and the flash drive shares, and stops. When all is correct, it prints the actions that it serves and stops with exit code `0`:
 
 ```text
-enabled: hello tasks ups_shutdown
+enabled: hello tasks ups_shutdown vms (profile: full)
 ```
 
-When a check fails, the command prints `helper hook refused`, or `helper failed:` and the name of the error, for example `helper failed: ValueError`. Then it stops with exit code `1`. The usual causes are these:
+When a check fails, the command prints `helper hook refused`, or `helper failed:` followed by the failed step and the error name, for example `helper failed: phase=config ValueError`. For a file error, the output also has the error code, for example `helper failed: phase=config FileNotFoundError errno=ENOENT`. For a format error, it has the message: `helper failed: phase=config FormatError <message>`. Then the command exits with code `1`. The usual causes are:
 
 - The command does not run as `root`.
 - A file in the helper directory has the wrong owner or permissions.
 - `config.json` has an unknown key, a wrong value, or a path outside the helper directory.
-- The SHA-256 of `helper.pyz` does not agree with `policy.json`.
+- The archive or the config of the selected generation does not pass its SHA-256 check. For an older flat install: no archive has a SHA-256 that the hook records.
 - The hook is not in the User Scripts schedule.
 - The flash drive has a writable share, and `accept_flash_share` is `false`.
 
@@ -212,25 +223,26 @@ When the file would become larger than `log_bytes`, the helper renames it to `he
 
 When it starts, the helper reads the latest release at `release_url`. When that release is newer than the helper or its bundle, the log shows `update available` and the next step. The helper repeats this line every `flush_minutes` minutes. The `/update` command of the bot also shows the helper version.
 
-To update all helper files, run `setup.sh` again on the server:
+If you installed the bot with setup, run this command to upgrade the bot and its helper:
 
 ```bash
-./setup.sh --upgrade --helper
+d=$(mktemp -d) && cd "$d" && curl -fsSLO https://github.com/mrchrisneal/shazzzbot/releases/latest/download/shazzzbot.sh && bash shazzzbot.sh upgrade --helper
 ```
 
-`setup.sh` stops the helper, keeps the old file as `helper.pyz.prev`, installs the new files, does the configuration check, and starts the helper again. When the installed helper is current, it changes nothing. `./setup.sh --helper-only` updates only the helper.
+On a server with only the helper, run this command:
 
-The `--update` option replaces only `helper.pyz` of a running helper. It does not update the startup entry file. Do these steps:
+```bash
+d=$(mktemp -d) && cd "$d" && curl -fsSLO https://github.com/mrchrisneal/shazzzbot/releases/latest/download/shazzzbot.sh && bash shazzzbot.sh install --helper-only
+```
 
-1. Put the new `helper.pyz` on an HTTPS server, and set `update_url` to its URL.
-2. Set `update_sha256` to the SHA-256 of the file, and `update_version` to its version.
-3. Run the startup hook with the same SHA-256:
+`setup.sh` installs the new files in a new generation, and tests them on a private trial socket. After the trial passes, setup stops the old helper if it is running, and switches the startup hook to the new generation. If the old helper was running and its startup entry is on, setup starts the new helper. After commit, the active generation stays, and the previous one too, if it exists. When setup cannot remove an older generation, it logs a warning. When the installed helper is already current, setup prints `helper is current; nothing to install`.
 
-   ```bash
-   bash /boot/config/plugins/user.scripts/scripts/shazzzbot-helper/script --update <sha256>
-   ```
+`bash shazzzbot.sh install --helper-only` does not change the bot containers. If you select a bot directory that setup manages, setup can update the helper settings in the `.env` file of that bot.
 
-The helper downloads the file over HTTPS within 30 seconds. The file can be at most 1 MiB. The helper makes sure that its SHA-256 agrees with `update_sha256`, that its version agrees with `update_version`, and that this version is newer. It keeps the old file as `helper.pyz.prev`, and the running helper starts the new file. If the new file does not start in 30 seconds, the helper puts the old file back. When the update succeeds, the command prints `manual update <old> -> <new>`.
+If a helper upgrade stops part way, run the same command again. Setup checks its saved state. Then it finishes the upgrade, or it restores the previous helper. When setup prints a `--recover` command, see [Recovery after an interrupted 1.0.x run](Upgrade-and-recovery#recovery-after-an-interrupted-10x-run).
+
+> [!NOTE]
+> A helper generation has a startup hook that refuses `--update`. It prints `helper hook refused` and exits with status 1. To update a generation, run `bash shazzzbot.sh install --helper-only`. The hook of an older flat install accepts `--update` with a pinned digest for a compatible bundle. Use the verified installer to upgrade to 1.1.0.
 
 ## The bot without the helper
 
@@ -247,9 +259,9 @@ The helper runs as `root`, so it limits who can talk to it and what it does:
 - **Supervision.** Every second, the helper checks its files, the hook, and the hook schedule. When a check fails, it stops and cancels the running actions.
 - **Socket access.** The socket directory has mode `750`, with owner `root` and group `socket_gid`. The socket has mode `660`. The helper also checks the user id of each connection against `peer_uids`, and it accepts at most 64 connections at a time.
 - **Signed requests.** Each request carries an HMAC-SHA256 signature made with the shared key, a time stamp, a one-time value, and a protocol number. The helper refuses a request with a wrong signature or a time stamp more than 30 seconds from its clock. It also refuses a one-time value that it saw in the last 61 seconds. A request can be at most 4096 bytes.
-- **Root check by the bot.** The bot connects only when the other end of the socket runs as `root`. The bot can send only the `hello`, `tasks`, and `ups_shutdown` actions, with no arguments. It waits at most 15 seconds for an answer.
+- **Root check by the bot.** The bot does not connect unless the other end of the socket runs as `root`. The bot can send only these requests: `hello`, `tasks`, `ups_shutdown`, `vms` (the VM list), and the `parity.*` actions with no arguments, and the `vm.*` actions with one argument, the VM name. The client code accepts `telemetry` too, but this version never sends it. For the answer to a query, the bot waits at most 15 seconds. For an action, it waits at most 330 seconds.
 - **Fixed reads.** The read actions take no arguments and read fixed paths only. They skip files and directories that `root` does not own, or that the group or other users can write. Each file can be at most 1 MiB, and one `tasks` read at most 8 MiB.
 - **Flash share check.** The startup hook is on the flash drive. A writable flash share or NFS export would let a person on the network change a file that `root` runs. Thus the helper does not start, and refuses each action, while the flash drive is writable over the network.
-- **Pinned updates.** `--update` downloads only over HTTPS, and only a file with the SHA-256 and the version in `config.json`. The version must be newer.
+- **Pinned updates.** For a release download, `setup.sh` compares the platform manifest with the signed release record, and each file with the platform manifest. For a local bundle, it compares the files with the bundle manifest. The startup hook compares the archive and the config of the selected generation with their recorded SHA-256.
 
 The helper never reboots or shuts down the server, and it never starts or stops the array.
